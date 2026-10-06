@@ -168,6 +168,11 @@ dialog h2{margin:0 0 10px;font-family:var(--disp);font-size:26px}
       <button class="btn sec pq" id="btnTrocarLoja" style="margin-top:8px">Trocar loja</button>
     </div>
     <div class="grupo">
+      <label class="campo" for="inData">Data da coleta</label>
+      <input id="inData" type="date" class="input">
+      <div class="ajuda" id="ajudaData">Mude só se estiver lançando uma coleta de outro dia.</div>
+    </div>
+    <div class="grupo">
       <label class="campo" for="inMtr">Nº do MTR</label>
       <input id="inMtr" class="input" inputmode="numeric" autocomplete="off" placeholder="Somente números">
     </div>
@@ -266,6 +271,7 @@ dialog h2{margin:0 0 10px;font-family:var(--disp);font-size:26px}
 <dialog id="dlgEdit">
   <h2>Editar coleta</h2>
   <p class="ajuda" id="editInfo"></p>
+  <div class="grupo" id="grpEditData"><label class="campo" for="editData">Data da coleta</label><input id="editData" class="input" type="date"><div class="ajuda">Mudar a data move o lançamento e as fotos para o dia escolhido.</div></div>
   <div class="grupo"><label class="campo" for="editMtr">Nº do MTR</label><input id="editMtr" class="input" inputmode="numeric" autocomplete="off"></div>
   <div class="grupo"><label class="campo" for="editQtd">Containers coletados</label><input id="editQtd" class="input" type="number" min="1" max="30"></div>
   <div id="editMsg"></div>
@@ -294,6 +300,7 @@ const LOJAS_PILOTO = {
   "nova-campinas": { nome: "Nova Campinas", containers: 3, regional: "", ativo: true },
   "cambui-2":      { nome: "Cambuí 2",      containers: 3, regional: "", ativo: true }
 };
+const DIAS_ATRASO_MAX = 7; // loja pode lançar coleta de até 7 dias atrás. Gestor não tem limite.
 const MAX_FOTOS = 3, FOTO_LADO = 1280, FOTO_QUALIDADE = 0.62;
 
 firebase.initializeApp(firebaseConfig);
@@ -310,6 +317,7 @@ const $ = s => document.querySelector(s);
 const pad = n => String(n).padStart(2, "0");
 const diaKey = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const diaBR = k => k.split("-").reverse().join("/");
+const diaMenos = n => { const d = new Date(); d.setDate(d.getDate() - n); return diaKey(d); };
 const horaBR = ts => new Date(ts).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 const num = n => Number(n).toLocaleString("pt-BR");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -454,6 +462,7 @@ function montarSelects() {
 /* ========= LANÇAMENTO ========= */
 const lojaForm = () => isAdmin ? $("#selLoja").value : sessaoLoja;
 function atualizarForm() {
+  prepararData();
   const l = lojas[lojaForm()];
   const fixo = l ? Number(l.containers) : 0;
   $("#outQtd").textContent = qtd;
@@ -468,6 +477,18 @@ $("#selLoja").onchange = () => {
   try { localStorage.setItem("mtr_loja", $("#selLoja").value); } catch {}
   atualizarForm(); ouvirEnviosHoje();
 };
+function prepararData() {
+  const inp = $("#inData"), hoje = diaKey();
+  inp.max = hoje; inp.min = isAdmin ? "" : diaMenos(DIAS_ATRASO_MAX);
+  if (!inp.value || inp.value > hoje) inp.value = hoje;
+  avisoData();
+}
+function avisoData() {
+  const v = $("#inData").value, hoje = diaKey(), aj = $("#ajudaData");
+  if (v && v !== hoje) { aj.innerHTML = `<strong style="color:var(--fora)">Lançamento atrasado: a coleta vai para o dia ${diaBR(v)}.</strong>`; $("#inData").style.borderColor = "var(--atencao)"; }
+  else { aj.textContent = isAdmin ? "Mude só se estiver lançando uma coleta de outro dia." : `Mude só se estiver lançando uma coleta de outro dia (até ${DIAS_ATRASO_MAX} dias atrás).`; $("#inData").style.borderColor = ""; }
+}
+$("#inData").onchange = avisoData;
 $("#menos").onclick = () => { qtd = Math.max(0, qtd - 1); atualizarForm(); };
 $("#mais").onclick = () => { qtd = Math.min(30, qtd + 1); atualizarForm(); };
 $("#inMtr").oninput = e => e.target.value = e.target.value.replace(/\D/g, "");
@@ -501,6 +522,10 @@ $("#btnEnviar").onclick = async () => {
   if (mtr.length < 6) return mostrarMsg("#msgLancar", "erro", "Digite o número do MTR completo.");
   if (qtd < 1) return mostrarMsg("#msgLancar", "erro", "Informe quantos containers foram coletados.");
   if (!fotosB64.length) return mostrarMsg("#msgLancar", "erro", "Tire pelo menos uma foto dos containers.");
+  const hoje = diaKey(), dia = $("#inData").value || hoje;
+  if (dia > hoje) return mostrarMsg("#msgLancar", "erro", "A data da coleta não pode ser no futuro.");
+  if (!isAdmin && dia < diaMenos(DIAS_ATRASO_MAX)) return mostrarMsg("#msgLancar", "erro", `A loja só pode lançar coletas de até ${DIAS_ATRASO_MAX} dias atrás. Para datas mais antigas, fale com a Sustentabilidade.`);
+  if (dia !== hoje && !await confirmar("Lançamento atrasado?", `Esta coleta será registrada no dia ${diaBR(dia)}, não hoje. Confirma?`, `Sim, é do dia ${diaBR(dia)}`)) return;
   const fixo = Number(l.containers);
   if (qtd > fixo) {
     const ok = await confirmar("Coleta extra?", `Você informou ${qtd} containers. A ${l.nome} tem ${fixo} fixos. Confirma ${qtd - fixo} extra?`, "Sim, teve extra");
@@ -508,7 +533,7 @@ $("#btnEnviar").onclick = async () => {
   }
   const btn = $("#btnEnviar"); btn.disabled = true; btn.textContent = "Enviando...";
   try {
-    const dia = diaKey(), key = db.ref("lancamentos/" + dia).push().key, ts = Date.now();
+    const key = db.ref("lancamentos/" + dia).push().key, ts = Date.now(), atrasado = dia !== hoje;
     const tr = await db.ref("mtrs/" + mtr).transaction(cur => cur ? undefined : { dia, loja: lojaId, key, ts });
     if (!tr.committed) {
       const ex = tr.snapshot.val() || {};
@@ -516,10 +541,11 @@ $("#btnEnviar").onclick = async () => {
     }
     const fotos = {}; fotosB64.forEach((f, i) => fotos[i] = f);
     await db.ref().update({
-      [`lancamentos/${dia}/${key}`]: { loja: lojaId, lojaNome: l.nome, mtr, qtd, fixo, ts, nFotos: fotosB64.length, fotoArquivada: false },
+      [`lancamentos/${dia}/${key}`]: { loja: lojaId, lojaNome: l.nome, mtr, qtd, fixo, ts, nFotos: fotosB64.length, fotoArquivada: false, ...(atrasado ? { atrasado: true } : {}) },
       [`fotos/${dia}/${key}`]: fotos
     });
-    mostrarMsg("#msgLancar", "ok", `Coleta enviada: MTR ${mtr}, ${qtd} de ${fixo} containers.`);
+    mostrarMsg("#msgLancar", "ok", `Coleta enviada: MTR ${mtr}, ${qtd} de ${fixo} containers${atrasado ? `, no dia ${diaBR(dia)}` : ""}.`);
+    $("#inData").value = hoje;
     $("#inMtr").value = ""; $("#inFoto").value = ""; $("#prevFotos").innerHTML = ""; fotosB64 = [];
     qtd = 0; atualizarForm();
   } catch (e) {
@@ -613,7 +639,7 @@ function renderPainel() {
       <div class="cont">${num(p.col)} de ${num(p.fixo)}${p.col > p.fixo ? ` <span style="color:var(--extra)">+${num(p.col - p.fixo)}</span>` : ""}</div>
       <span class="tag ${p.st}">${STATUS_TXT[p.st]}</span>
       <div class="det">${p.itens.length ? p.itens.sort((a, b) => a.ts - b.ts).map(i =>
-        `${horaBR(i.ts)}: MTR ${esc(i.mtr)} (${num(i.qtd)}) ${!isAdmin ? "" : i.fotoArquivada ? "· foto arquivada" : `<button class="btn sec pq" data-foto="${dia}|${i.k}|${esc(p.nome)}|${esc(i.mtr)}">Ver foto</button>`}`).join("<br>")
+        `${i.atrasado ? `<span style="color:var(--fora)">lançado ${diaBR(diaKey(new Date(i.ts)))} ${horaBR(i.ts)}</span>` : horaBR(i.ts)}: MTR ${esc(i.mtr)} (${num(i.qtd)}) ${!isAdmin ? "" : i.fotoArquivada ? "· foto arquivada" : `<button class="btn sec pq" data-foto="${dia}|${i.k}|${esc(p.nome)}|${esc(i.mtr)}">Ver foto</button>`}`).join("<br>")
         : "Aguardando envio da loja"}</div>
     </article>`).join("") : `<div class="vazio">Nenhuma loja neste filtro.</div>`;
   $("#grade").querySelectorAll("[data-foto]").forEach(b => b.onclick = () => verFotos(...b.dataset.foto.split("|")));
@@ -668,7 +694,7 @@ async function buscarHist() {
   $("#hResumo").textContent = histRows.length ? `${num(histRows.length)} coletas e ${num(tc)} containers no período` : "";
   $("#hCorpo").innerHTML = histRows.length ? histRows.map(r => {
     const st = statusDe(Number(r.qtd), Number(r.fixo));
-    return `<tr><td>${diaBR(r.dia)}</td><td>${horaBR(r.ts)}</td><td>${esc(r.lojaNome)}</td><td>${esc(r.mtr)}${r.editado ? ' <span class="ajuda">(editado)</span>' : ""}</td>
+    return `<tr><td>${diaBR(r.dia)}</td><td>${horaBR(r.ts)}</td><td>${esc(r.lojaNome)}</td><td>${esc(r.mtr)}${r.editado ? ' <span class="ajuda">(editado)</span>' : ""}${r.atrasado ? ` <span class="ajuda" style="color:var(--fora)">(lançado ${diaBR(diaKey(new Date(r.ts)))})</span>` : ""}</td>
       <td class="num">${num(r.qtd)}</td><td class="num">${num(r.fixo)}</td><td><span class="tag ${st}" style="margin:0">${STATUS_TXT[st]}</span></td>
       <td>${r.fotoArquivada ? "Arquivada" : isAdmin ? `<button class="btn sec pq" data-hf="${r.dia}|${r.k}|${esc(r.lojaNome)}|${esc(r.mtr)}">Ver</button>` : "Enviada"}</td>
       <td><button class="btn sec pq" data-edit="${r.dia}|${r.k}">Editar</button>${isAdmin ? ` <button class="btn sec pq" data-del="${r.dia}|${r.k}|${esc(r.mtr)}">Excluir</button>` : ""}</td></tr>`;
@@ -687,15 +713,18 @@ function abrirEdicao(dia, k) {
   editAlvo = histRows.find(r => r.dia === dia && r.k === k); if (!editAlvo) return;
   $("#editInfo").textContent = `${editAlvo.lojaNome}, ${diaBR(dia)} às ${horaBR(editAlvo.ts)}. A loja tem ${editAlvo.fixo} containers fixos.`;
   $("#editMtr").value = editAlvo.mtr; $("#editQtd").value = editAlvo.qtd; $("#editMsg").innerHTML = "";
+  $("#grpEditData").hidden = !isAdmin; $("#editData").value = dia; $("#editData").max = diaKey();
   $("#dlgEdit").showModal();
 }
 $("#editMtr").oninput = e => e.target.value = e.target.value.replace(/\D/g, "");
 $("#btnSalvarEdit").onclick = async () => {
   const a = editAlvo; if (!a) return;
   const novoMtr = $("#editMtr").value.trim(), novaQtd = parseInt($("#editQtd").value, 10), fixo = Number(a.fixo);
+  const novoDia = isAdmin ? ($("#editData").value || a.dia) : a.dia, trocouDia = novoDia !== a.dia;
+  if (novoDia > diaKey()) return mostrarMsg("#editMsg", "erro", "A data da coleta não pode ser no futuro.");
   if (novoMtr.length < 6) return mostrarMsg("#editMsg", "erro", "Digite o número do MTR completo.");
   if (!(novaQtd >= 1)) return mostrarMsg("#editMsg", "erro", "Informe quantos containers foram coletados.");
-  if (novoMtr === String(a.mtr) && novaQtd === Number(a.qtd)) { $("#dlgEdit").close(); return; }
+  if (novoMtr === String(a.mtr) && novaQtd === Number(a.qtd) && !trocouDia) { $("#dlgEdit").close(); return; }
   if (novaQtd > fixo && novaQtd !== Number(a.qtd)) {
     $("#dlgEdit").close();
     const ok = await confirmar("Coleta extra?", `Você informou ${novaQtd} containers. A loja tem ${fixo} fixos. Confirma ${novaQtd - fixo} extra?`, "Sim, teve extra");
@@ -705,13 +734,25 @@ $("#btnSalvarEdit").onclick = async () => {
   try {
     const trocouMtr = novoMtr !== String(a.mtr);
     if (trocouMtr) {
-      const tr = await db.ref("mtrs/" + novoMtr).transaction(cur => cur ? undefined : { dia: a.dia, loja: a.loja, key: a.k, ts: Date.now() });
+      const tr = await db.ref("mtrs/" + novoMtr).transaction(cur => cur ? undefined : { dia: novoDia, loja: a.loja, key: a.k, ts: Date.now() });
       if (!tr.committed) throw new Error(`O MTR ${novoMtr} já foi lançado em outra coleta.`);
     }
-    await db.ref(`lancamentos/${a.dia}/${a.k}`).update({
-      mtr: novoMtr, qtd: novaQtd,
-      editado: { ts: Date.now(), por: isAdmin ? (auth.currentUser.email || "gestor") : "loja", de: { mtr: String(a.mtr), qtd: Number(a.qtd) } }
-    });
+    const editado = { ts: Date.now(), por: isAdmin ? (auth.currentUser.email || "gestor") : "loja", de: { mtr: String(a.mtr), qtd: Number(a.qtd), ...(trocouDia ? { dia: a.dia } : {}) } };
+    if (!trocouDia) {
+      await db.ref(`lancamentos/${a.dia}/${a.k}`).update({ mtr: novoMtr, qtd: novaQtd, editado });
+    } else {
+      // move o lançamento (e as fotos, se ainda estiverem no sistema) para o novo dia, mantendo a mesma chave
+      const atual = (await db.ref(`lancamentos/${a.dia}/${a.k}`).once("value")).val();
+      if (!atual) throw new Error("Lançamento não encontrado. Atualize a busca.");
+      const fotos = (await db.ref(`fotos/${a.dia}/${a.k}`).once("value")).val();
+      const up = {
+        [`lancamentos/${novoDia}/${a.k}`]: { ...atual, mtr: novoMtr, qtd: novaQtd, editado },
+        [`lancamentos/${a.dia}/${a.k}`]: null
+      };
+      if (fotos) { up[`fotos/${novoDia}/${a.k}`] = fotos; up[`fotos/${a.dia}/${a.k}`] = null; }
+      if (!trocouMtr) up[`mtrs/${novoMtr}/dia`] = novoDia;
+      await db.ref().update(up);
+    }
     if (trocouMtr) await db.ref("mtrs/" + a.mtr).remove().catch(() => {});
     $("#dlgEdit").close(); buscarHist();
   } catch (e) {
@@ -721,15 +762,15 @@ $("#btnSalvarEdit").onclick = async () => {
 $("#btnExport").onclick = () => {
   if (!histRows.length) return alert("Faça uma busca antes de exportar.");
   const linhas = histRows.map(r => ({
-    "Data": diaBR(r.dia), "Hora": horaBR(r.ts), "Loja": r.lojaNome, "Nº MTR": String(r.mtr),
+    "Data": diaBR(r.dia), "Hora": horaBR(r.ts), "Lançado em": diaBR(diaKey(new Date(r.ts))), "Loja": r.lojaNome, "Nº MTR": String(r.mtr),
     "Containers coletados": Number(r.qtd), "Containers fixos": Number(r.fixo),
     "Extra": Math.max(0, r.qtd - r.fixo), "Status": STATUS_TXT[statusDe(Number(r.qtd), Number(r.fixo))],
     "Foto": r.fotoArquivada ? "Arquivada" : "No sistema"
   }));
   const ws = XLSX.utils.json_to_sheet(linhas);
   // MTR como texto para não virar notação científica
-  linhas.forEach((_, i) => { const c = ws[XLSX.utils.encode_cell({ r: i + 1, c: 3 })]; if (c) { c.t = "s"; c.z = "@"; } });
-  ws["!cols"] = [{ wch: 11 }, { wch: 7 }, { wch: 22 }, { wch: 16 }, { wch: 20 }, { wch: 16 }, { wch: 7 }, { wch: 11 }, { wch: 11 }];
+  linhas.forEach((_, i) => { const c = ws[XLSX.utils.encode_cell({ r: i + 1, c: 4 })]; if (c) { c.t = "s"; c.z = "@"; } });
+  ws["!cols"] = [{ wch: 11 }, { wch: 7 }, { wch: 11 }, { wch: 22 }, { wch: 16 }, { wch: 20 }, { wch: 16 }, { wch: 7 }, { wch: 11 }, { wch: 11 }];
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Coletas");
   XLSX.writeFile(wb, `Coletas_${$("#hIni").value}_a_${$("#hFim").value}.xlsx`);
 };
