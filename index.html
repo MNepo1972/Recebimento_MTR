@@ -151,6 +151,7 @@ dialog h2{margin:0 0 10px;font-family:var(--disp);font-size:26px}
       <button class="btn cheio" id="btnEntrarLoja">Entrar</button>
       <div id="msgCapa"></div>
     </div>
+    <button class="btn sec cheio" id="btnCapaAcomp" style="margin-top:10px">Acompanhamento (matrícula)</button>
     <button class="btn sec cheio" id="btnCapaGestor" style="margin-top:10px">Sou gestor</button>
   </div>
 </section>
@@ -254,6 +255,18 @@ dialog h2{margin:0 0 10px;font-family:var(--disp);font-size:26px}
     <div class="ajuda">Formato: Nome;Containers;Regional. Loja com o mesmo nome é atualizada, não duplicada.</div>
     <button class="btn" id="btnLote" style="margin-top:10px">Importar</button>
   </div>
+  <div class="caixa" style="margin-top:14px">
+    <strong>Acessos de acompanhamento</strong>
+    <div class="ajuda" style="margin-bottom:12px">Só consulta: vê painel, histórico e fotos de todas as lojas. Não lança, não edita e não exclui.</div>
+    <div class="grupo"><label class="campo" for="aLote">Pessoas</label>
+      <textarea id="aLote" class="input" rows="3" placeholder="Uma pessoa por linha: Matrícula;Nome"></textarea></div>
+    <div class="grupo"><label class="campo" for="aSenha">Senha de primeiro acesso</label>
+      <input id="aSenha" class="input" type="password" maxlength="40" autocomplete="new-password">
+      <div class="ajuda">Vale para criar e para redefinir. A pessoa é obrigada a trocar quando entrar.</div></div>
+    <button class="btn" id="btnAddAcesso">Criar acessos</button>
+    <div id="aMsg"></div>
+    <div class="rolagem" style="margin-top:14px"><table><thead><tr><th>Matrícula</th><th>Nome</th><th>Senha</th><th></th></tr></thead><tbody id="aCorpo"></tbody></table></div>
+  </div>
 </section>
 </main>
 
@@ -263,6 +276,21 @@ dialog h2{margin:0 0 10px;font-family:var(--disp);font-size:26px}
   <div class="grupo"><label class="campo" for="lSenha">Senha</label><input id="lSenha" type="password" class="input"></div>
   <div id="lMsg"></div>
   <div class="dlgAcoes"><button class="btn sec" data-fechar>Cancelar</button><button class="btn" id="btnEntrar">Entrar</button></div>
+</dialog>
+<dialog id="dlgAcomp">
+  <h2>Acompanhamento</h2>
+  <div class="grupo"><label class="campo" for="acMat">Matrícula</label><input id="acMat" class="input" inputmode="numeric" maxlength="12" autocomplete="username"></div>
+  <div class="grupo"><label class="campo" for="acSenha">Senha</label><input id="acSenha" type="password" class="input" maxlength="40" autocomplete="current-password"></div>
+  <div id="acMsg"></div>
+  <div class="dlgAcoes"><button class="btn sec" data-fechar>Cancelar</button><button class="btn" id="btnEntrarAcomp">Entrar</button></div>
+</dialog>
+<dialog id="dlgTroca">
+  <h2>Crie sua senha</h2>
+  <p class="ajuda">Este é seu primeiro acesso. Troque a senha inicial para continuar.</p>
+  <div class="grupo"><label class="campo" for="tNova">Nova senha</label><input id="tNova" type="password" class="input" maxlength="40" autocomplete="new-password"><div class="ajuda">Pelo menos 8 caracteres.</div></div>
+  <div class="grupo"><label class="campo" for="tConf">Repita a nova senha</label><input id="tConf" type="password" class="input" maxlength="40" autocomplete="new-password"></div>
+  <div id="tMsg"></div>
+  <div class="dlgAcoes"><button class="btn sec" id="btnTrocaSair">Sair</button><button class="btn" id="btnTrocar">Salvar e entrar</button></div>
 </dialog>
 <dialog id="dlgConf">
   <h2 id="confTit"></h2><p id="confTxt"></p>
@@ -358,7 +386,7 @@ function baixar(blob, nome) { const a = document.createElement("a"); a.href = UR
 /* ========= NAVEGAÇÃO ========= */
 function irPara(id) {
   document.body.classList.toggle("naCapa", id === "tCapa");
-  if (id === "tHist" && (isAdmin || sessaoLoja)) buscarHist();
+  if (id === "tHist" && (veTudo() || sessaoLoja)) buscarHist();
   document.querySelectorAll(".tela").forEach(t => t.classList.toggle("ativa", t.id === id));
   document.querySelectorAll("nav button").forEach(b => b.classList.toggle("ativo", b.dataset.t === id));
 }
@@ -366,38 +394,43 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => irPara(b.
 
 /* ========= AUTH ========= */
 let sessaoLoja = null, pins = {}, ouvindoPins = false;
+let acomp = null, acessos = {}; // acomp = { mat, nome, trocar } de quem entrou só para acompanhar
+const veTudo = () => isAdmin || !!(acomp && !acomp.trocar);
 auth.onAuthStateChanged(async u => {
   if (!u) { auth.signInAnonymously().catch(e => mostrarMsg("#msgCapa", "erro", "Sem conexão com o servidor. " + e.message)); return; }
   isAdmin = !u.isAnonymous;
-  $("#quem").textContent = isAdmin ? u.email : "";
   ouvirLojas();
   if (isAdmin) {
-    sessaoLoja = null; ouvirPins();
+    sessaoLoja = null; acomp = null; ouvirPins(); ouvirAcessos();
     abrirDia($("#dataPainel").value || diaKey());
   } else {
     const snap = await db.ref("sessoes/" + u.uid).once("value").catch(() => null);
     sessaoLoja = (snap && snap.val() && snap.val().loja) || null;
+    acomp = sessaoLoja ? null : await lerAcomp(u.uid);
   }
   if (lojasCarregadas) aplicarLojas();
   mostrarInicio();
 });
 function mostrarInicio() {
   const b = $("#btnLogin");
-  $("#nav").hidden = !(isAdmin || sessaoLoja);
+  $("#quem").textContent = isAdmin ? auth.currentUser.email : veTudo() ? acomp.nome : "";
+  $("#nav").hidden = !(veTudo() || sessaoLoja);
+  document.querySelector('nav [data-t="tLancar"]').hidden = !(isAdmin || sessaoLoja);
   document.querySelector('nav [data-t="tCad"]').hidden = !isAdmin;
-  $("#grpHLoja").hidden = !isAdmin;
+  $("#grpHLoja").hidden = !veTudo();
   $("#btnZip").hidden = !isAdmin;
   if (!isAdmin && sessaoLoja) abrirDia($("#dataPainel").value || diaKey());
   if (isAdmin) { b.hidden = false; b.textContent = "Sair"; irPara("tPainel"); return; }
+  if (veTudo()) { b.hidden = false; b.textContent = "Sair"; abrirDia($("#dataPainel").value || diaKey()); irPara("tPainel"); return; }
   if (sessaoLoja) { b.hidden = false; b.textContent = "Sair da loja"; irPara("tLancar"); }
-  else { b.hidden = true; irPara("tCapa"); }
+  else { b.hidden = true; irPara("tCapa"); if (acomp && acomp.trocar) abrirTroca(); }
 }
 async function sairDaLoja() {
   const u = auth.currentUser;
   if (u) await db.ref("sessoes/" + u.uid).remove().catch(() => {});
   sessaoLoja = null; $("#capaPin").value = ""; $("#msgCapa").innerHTML = ""; mostrarInicio();
 }
-$("#btnLogin").onclick = async () => { if (isAdmin) await auth.signOut(); else await sairDaLoja(); };
+$("#btnLogin").onclick = async () => { if (isAdmin) await auth.signOut(); else if (acomp) await sairAcomp(); else await sairDaLoja(); };
 $("#btnTrocarLoja").onclick = sairDaLoja;
 $("#btnCapaGestor").onclick = () => { $("#lMsg").innerHTML = ""; $("#dlgLogin").showModal(); };
 $("#btnEntrar").onclick = async () => {
@@ -420,6 +453,101 @@ $("#btnEntrarLoja").onclick = async () => {
     aplicarLojas(); mostrarInicio();
   } catch (e) { mostrarMsg("#msgCapa", "erro", "Senha incorreta ou loja ainda sem senha cadastrada. Fale com a Sustentabilidade."); }
   finally { btn.disabled = false; }
+};
+/* ========= ACOMPANHAMENTO (só consulta, por matrícula) ========= */
+const hashAcesso = (mat, senha) => hashSenha("acomp:" + mat + ":" + senha);
+async function lerAcomp(uid) {
+  const s = await db.ref("sessoesAcomp/" + uid).once("value").catch(() => null), v = s && s.val();
+  if (!v) return null;
+  const a = await db.ref("acessos/" + v.mat).once("value").catch(() => null), d = a && a.val();
+  return d ? { mat: v.mat, nome: d.nome, trocar: d.trocar !== false } : null; // senha redefinida ou acesso removido: volta para a capa
+}
+async function sairAcomp() {
+  const u = auth.currentUser;
+  if (u) await db.ref("sessoesAcomp/" + u.uid).remove().catch(() => {});
+  acomp = null; if (refDia) { refDia.off(); refDia = null; } lancDia = {}; histRows = [];
+  mostrarInicio();
+}
+$("#btnCapaAcomp").onclick = () => { $("#acMsg").innerHTML = ""; $("#acSenha").value = ""; $("#dlgAcomp").showModal(); };
+$("#acMat").oninput = e => e.target.value = e.target.value.replace(/\D/g, "");
+$("#acSenha").onkeydown = e => { if (e.key === "Enter") $("#btnEntrarAcomp").click(); };
+$("#btnEntrarAcomp").onclick = async () => {
+  const mat = $("#acMat").value.trim(), senha = $("#acSenha").value, u = auth.currentUser;
+  if (!mat || !senha) return mostrarMsg("#acMsg", "erro", "Digite a matrícula e a senha.");
+  if (!u) return mostrarMsg("#acMsg", "erro", "Sem conexão. Tente de novo em instantes.");
+  const btn = $("#btnEntrarAcomp"); btn.disabled = true;
+  try {
+    await db.ref("sessoesAcomp/" + u.uid).set({ mat, hash: await hashAcesso(mat, senha), ts: Date.now() });
+    acomp = await lerAcomp(u.uid);
+    if (!acomp) throw new Error("sem acesso");
+    $("#acSenha").value = ""; $("#dlgAcomp").close(); aplicarLojas(); mostrarInicio();
+  } catch (e) { mostrarMsg("#acMsg", "erro", "Matrícula ou senha incorreta. Se esqueceu a senha, fale com a Sustentabilidade."); }
+  finally { btn.disabled = false; }
+};
+function abrirTroca() { $("#tNova").value = $("#tConf").value = ""; $("#tMsg").innerHTML = ""; if (!$("#dlgTroca").open) $("#dlgTroca").showModal(); }
+$("#dlgTroca").addEventListener("cancel", e => e.preventDefault());
+$("#dlgTroca").addEventListener("close", () => { if (acomp && acomp.trocar) abrirTroca(); });
+$("#btnTrocaSair").onclick = async () => { await sairAcomp(); $("#dlgTroca").close(); };
+$("#tConf").onkeydown = e => { if (e.key === "Enter") $("#btnTrocar").click(); };
+$("#btnTrocar").onclick = async () => {
+  const nova = $("#tNova").value, u = auth.currentUser;
+  if (nova.length < 8) return mostrarMsg("#tMsg", "erro", "A senha precisa ter pelo menos 8 caracteres.");
+  if (nova !== $("#tConf").value) return mostrarMsg("#tMsg", "erro", "As duas senhas não estão iguais.");
+  const btn = $("#btnTrocar"); btn.disabled = true;
+  try {
+    const mat = acomp.mat, hash = await hashAcesso(mat, nova);
+    const atual = (await db.ref("sessoesAcomp/" + u.uid + "/hash").once("value")).val();
+    if (hash === atual) { mostrarMsg("#tMsg", "erro", "A nova senha precisa ser diferente da inicial."); return; }
+    await db.ref("acessos/" + mat).update({ hash, trocar: false });
+    await db.ref("sessoesAcomp/" + u.uid).set({ mat, hash, ts: Date.now() });
+    acomp.trocar = false; $("#dlgTroca").close(); mostrarInicio();
+  } catch (e) { mostrarMsg("#tMsg", "erro", "Não foi possível trocar a senha. Saia e entre de novo."); }
+  finally { btn.disabled = false; }
+};
+let ouvindoAcessos = false;
+function ouvirAcessos() {
+  if (ouvindoAcessos) return; ouvindoAcessos = true;
+  db.ref("acessos").on("value", s => { acessos = s.val() || {}; renderAcessos(); },
+    () => { ouvindoAcessos = false; if (isAdmin) mostrarMsg("#aMsg", "erro", "Sem permissão para ler os acessos. Publique as regras novas no Firebase e recarregue a página."); });
+}
+function renderAcessos() {
+  if (!isAdmin) return;
+  const lista = Object.entries(acessos).sort((a, b) => a[1].nome.localeCompare(b[1].nome, "pt-BR"));
+  $("#aCorpo").innerHTML = lista.length ? lista.map(([m, a]) => `<tr><td>${esc(m)}</td><td>${esc(a.nome)}</td>
+    <td><span class="tag ${a.trocar === false ? "ok" : "parcial"}" style="margin:0">${a.trocar === false ? "Pessoal" : "Aguardando 1º acesso"}</span></td>
+    <td><button class="btn sec pq" data-ared="${esc(m)}">Redefinir senha</button> <button class="btn sec pq" data-adel="${esc(m)}">Remover</button></td></tr>`).join("")
+    : `<tr><td colspan="4">Nenhum acesso criado.</td></tr>`;
+  $("#aCorpo").querySelectorAll("[data-ared]").forEach(b => b.onclick = async () => {
+    const m = b.dataset.ared, senha = $("#aSenha").value;
+    if (senha.length < 8) return mostrarMsg("#aMsg", "erro", "Digite a senha de primeiro acesso (mínimo 8 caracteres) e clique de novo em Redefinir senha.");
+    if (!await confirmar("Redefinir senha?", `${acessos[m].nome} volta para a senha de primeiro acesso e terá que trocar ao entrar.`, "Redefinir")) return;
+    gravarAcessos({ [m + "/hash"]: await hashAcesso(m, senha), [m + "/trocar"]: true }, "Senha redefinida.");
+  });
+  $("#aCorpo").querySelectorAll("[data-adel]").forEach(b => b.onclick = async () => {
+    const m = b.dataset.adel;
+    if (!await confirmar("Remover acesso?", `${acessos[m].nome} não entra mais no app.`, "Remover")) return;
+    gravarAcessos({ [m]: null }, "Acesso removido.");
+  });
+}
+async function gravarAcessos(up, ok) {
+  try { await db.ref("acessos").update(up); $("#aSenha").value = ""; mostrarMsg("#aMsg", "ok", ok); return true; }
+  catch (e) { mostrarMsg("#aMsg", "erro", "O Firebase recusou gravar. Confira se as regras novas foram publicadas."); return false; }
+}
+$("#btnAddAcesso").onclick = async () => {
+  const senha = $("#aSenha").value, up = {}, ruins = [], existem = [];
+  const linhas = $("#aLote").value.split("\n").map(s => s.trim()).filter(Boolean);
+  if (!linhas.length) return mostrarMsg("#aMsg", "erro", "Informe pelo menos uma pessoa: Matrícula;Nome.");
+  if (senha.length < 8) return mostrarMsg("#aMsg", "erro", "A senha de primeiro acesso precisa ter pelo menos 8 caracteres.");
+  for (const [i, ln] of linhas.entries()) {
+    const [mat, nome] = ln.split(";").map(s => (s || "").trim());
+    if (!/^\d{4,12}$/.test(mat) || !nome) { ruins.push(i + 1); continue; }
+    if (acessos[mat]) { existem.push(mat); continue; } // não troca a senha de quem já tem acesso
+    up[mat] = { nome, hash: await hashAcesso(mat, senha), trocar: true };
+  }
+  const n = Object.keys(up).length;
+  const obs = (existem.length ? ` Já existiam: ${existem.join(", ")}.` : "") + (ruins.length ? ` Linhas com erro: ${ruins.join(", ")}.` : "");
+  if (!n) return mostrarMsg("#aMsg", "erro", "Nenhum acesso criado." + obs);
+  if (await gravarAcessos(up, `${n === 1 ? "1 acesso criado" : num(n) + " acessos criados"}.${obs}`)) $("#aLote").value = "";
 };
 function ouvirPins() {
   if (ouvindoPins) return; ouvindoPins = true;
@@ -585,8 +713,8 @@ function agregarDia() {
   return Object.values(por);
 }
 function renderPainel() {
-  if (!isAdmin && !sessaoLoja) return;
-  const dia = $("#dataPainel").value, todos = agregarDia().filter(p => isAdmin || p.id === sessaoLoja);
+  if (!veTudo() && !sessaoLoja) return;
+  const dia = $("#dataPainel").value, todos = agregarDia().filter(p => veTudo() || p.id === sessaoLoja);
   const n = todos.length, cnt = { ok: 0, parcial: 0, extra: 0, sem: 0 };
   todos.forEach(p => cnt[p.st]++);
   const enviaram = n - cnt.sem, fixoTot = todos.reduce((a, p) => a + p.fixo, 0);
@@ -601,7 +729,7 @@ function renderPainel() {
   else if (cnt.sem === n) tit = `Nenhuma das ${num(n)} lojas enviou coleta`;
   else if (cnt.sem) tit = `${num(cnt.sem)} de ${num(n)} lojas sem envio`;
   else tit = `Todas as ${num(n)} lojas enviaram`;
-  if (!isAdmin) {
+  if (!veTudo()) {
     const p = todos[0];
     tit = !p ? "Loja não encontrada" : p.st === "sem" ? "Nenhuma coleta enviada neste dia"
       : p.st === "extra" ? `${num(p.col)} de ${num(p.fixo)} containers, ${num(p.col - p.fixo)} extra`
@@ -612,8 +740,8 @@ function renderPainel() {
   const partes = [];
   if (extraTot) partes.push(`${num(extraTot)} ${extraTot === 1 ? "container extra" : "containers extras"}`);
   if (cnt.parcial) partes.push(`${num(cnt.parcial)} ${cnt.parcial === 1 ? "loja parcial" : "lojas parciais"}`);
-  $("#mancheteSub").textContent = isAdmin ? `${diaBR(dia)}${partes.length ? ". " + partes.join(" e ") : ""}` : `${todos[0] ? todos[0].nome + ", " : ""}${diaBR(dia)}`;
-  $("#kpis").hidden = $("#filtros").hidden = !isAdmin;
+  $("#mancheteSub").textContent = veTudo() ? `${diaBR(dia)}${partes.length ? ". " + partes.join(" e ") : ""}` : `${todos[0] ? todos[0].nome + ", " : ""}${diaBR(dia)}`;
+  $("#kpis").hidden = $("#filtros").hidden = !veTudo();
 
   $("#kpis").innerHTML = `
     <div class="kpi" style="border-left-color:${corFaixa(pctEnvio, FAIXA_ENVIO)}"><div class="n">${pctEnvio.toLocaleString("pt-BR")}%</div><div class="r">Lojas que enviaram: ${num(enviaram)} de ${num(n)}</div></div>
@@ -639,7 +767,7 @@ function renderPainel() {
       <div class="cont">${num(p.col)} de ${num(p.fixo)}${p.col > p.fixo ? ` <span style="color:var(--extra)">+${num(p.col - p.fixo)}</span>` : ""}</div>
       <span class="tag ${p.st}">${STATUS_TXT[p.st]}</span>
       <div class="det">${p.itens.length ? p.itens.sort((a, b) => a.ts - b.ts).map(i =>
-        `${i.atrasado ? `<span style="color:var(--fora)">lançado ${diaBR(diaKey(new Date(i.ts)))} ${horaBR(i.ts)}</span>` : horaBR(i.ts)}: MTR ${esc(i.mtr)} (${num(i.qtd)}) ${!isAdmin ? "" : i.fotoArquivada ? "· foto arquivada" : `<button class="btn sec pq" data-foto="${dia}|${i.k}|${esc(p.nome)}|${esc(i.mtr)}">Ver foto</button>`}`).join("<br>")
+        `${i.atrasado ? `<span style="color:var(--fora)">lançado ${diaBR(diaKey(new Date(i.ts)))} ${horaBR(i.ts)}</span>` : horaBR(i.ts)}: MTR ${esc(i.mtr)} (${num(i.qtd)}) ${!veTudo() ? "" : i.fotoArquivada ? "· foto arquivada" : `<button class="btn sec pq" data-foto="${dia}|${i.k}|${esc(p.nome)}|${esc(i.mtr)}">Ver foto</button>`}`).join("<br>")
         : "Aguardando envio da loja"}</div>
     </article>`).join("") : `<div class="vazio">Nenhuma loja neste filtro.</div>`;
   $("#grade").querySelectorAll("[data-foto]").forEach(b => b.onclick = () => verFotos(...b.dataset.foto.split("|")));
@@ -684,7 +812,7 @@ $("#btnZip").onclick = async () => {
 (() => { const f = new Date(), i = new Date(); i.setDate(i.getDate() - 6); $("#hIni").value = diaKey(i); $("#hFim").value = diaKey(f); })();
 $("#btnBuscar").onclick = buscarHist;
 async function buscarHist() {
-  const ini = $("#hIni").value, fim = $("#hFim").value, lj = isAdmin ? $("#hLoja").value : sessaoLoja, mtr = $("#hMtr").value.trim();
+  const ini = $("#hIni").value, fim = $("#hFim").value, lj = veTudo() ? $("#hLoja").value : sessaoLoja, mtr = $("#hMtr").value.trim();
   $("#hCorpo").innerHTML = `<tr><td colspan="9">Buscando...</td></tr>`;
   const s = await db.ref("lancamentos").orderByKey().startAt(ini).endAt(fim).once("value");
   histRows = [];
@@ -696,8 +824,8 @@ async function buscarHist() {
     const st = statusDe(Number(r.qtd), Number(r.fixo));
     return `<tr><td>${diaBR(r.dia)}</td><td>${horaBR(r.ts)}</td><td>${esc(r.lojaNome)}</td><td>${esc(r.mtr)}${r.editado ? ' <span class="ajuda">(editado)</span>' : ""}${r.atrasado ? ` <span class="ajuda" style="color:var(--fora)">(lançado ${diaBR(diaKey(new Date(r.ts)))})</span>` : ""}</td>
       <td class="num">${num(r.qtd)}</td><td class="num">${num(r.fixo)}</td><td><span class="tag ${st}" style="margin:0">${STATUS_TXT[st]}</span></td>
-      <td>${r.fotoArquivada ? "Arquivada" : isAdmin ? `<button class="btn sec pq" data-hf="${r.dia}|${r.k}|${esc(r.lojaNome)}|${esc(r.mtr)}">Ver</button>` : "Enviada"}</td>
-      <td><button class="btn sec pq" data-edit="${r.dia}|${r.k}">Editar</button>${isAdmin ? ` <button class="btn sec pq" data-del="${r.dia}|${r.k}|${esc(r.mtr)}">Excluir</button>` : ""}</td></tr>`;
+      <td>${r.fotoArquivada ? "Arquivada" : veTudo() ? `<button class="btn sec pq" data-hf="${r.dia}|${r.k}|${esc(r.lojaNome)}|${esc(r.mtr)}">Ver</button>` : "Enviada"}</td>
+      <td>${isAdmin || sessaoLoja ? `<button class="btn sec pq" data-edit="${r.dia}|${r.k}">Editar</button>` : ""}${isAdmin ? ` <button class="btn sec pq" data-del="${r.dia}|${r.k}|${esc(r.mtr)}">Excluir</button>` : ""}</td></tr>`;
   }).join("") : `<tr><td colspan="9">Nenhuma coleta encontrada no período.</td></tr>`;
   $("#hCorpo").querySelectorAll("[data-hf]").forEach(b => b.onclick = () => verFotos(...b.dataset.hf.split("|")));
   $("#hCorpo").querySelectorAll("[data-edit]").forEach(b => b.onclick = () => abrirEdicao(...b.dataset.edit.split("|")));
